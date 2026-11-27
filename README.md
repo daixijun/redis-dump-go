@@ -1,12 +1,14 @@
-[![Build status](https://github.com/yannh/redis-dump-go/workflows/build/badge.svg?branch=master)](https://github.com/yannh/redis-dump-go/actions?query=branch%3Amaster)  [![go report card](https://goreportcard.com/badge/github.com/yannh/redis-dump-go)](https://goreportcard.com/report/github.com/yannh/redis-dump-go)
+[![CI](https://github.com/daixijun/redis-dump-go/actions/workflows/main.yml/badge.svg?branch=master)](https://github.com/daixijun/redis-dump-go/actions/workflows/main.yml)  [![Build status (upstream)](https://github.com/yannh/redis-dump-go/workflows/build/badge.svg?branch=master)](https://github.com/yannh/redis-dump-go/actions?query=branch%3Amaster)  [![go report card](https://goreportcard.com/badge/github.com/yannh/redis-dump-go)](https://goreportcard.com/report/github.com/yannh/redis-dump-go)
 
 # Redis-dump-go
+
+**English** | [简体中文](README.zh-CN.md)
 
 > **Fork notice** — this repository is a fork of
 > [yannh/redis-dump-go](https://github.com/yannh/redis-dump-go), originally
 > written by [Yann Hamon](https://github.com/yannh). The original project, its
-> documentation, releases and badges referenced below remain the upstream
-> reference. This fork tracks it with a Go 1.27 toolchain and the official
+> documentation and the upstream badge below remain the reference for the
+> original work. This fork tracks it with a Go 1.27 toolchain and the official
 > [go-redis](https://github.com/redis/go-redis) client. Fork releases and
 > images are published at
 > [daixijun/redis-dump-go](https://github.com/daixijun/redis-dump-go/releases)
@@ -28,7 +30,8 @@ Warning: like similar tools, Redis-dump-go does NOT provide Point-in-Time backup
 * Supports all Redis types: strings, lists, sets, sorted sets, hashes, streams, vector sets, arrays and module types (JSON, TimeSeries, Bloom, ...)
 * Can write the dump to a file (`-out`) or to stdout
 * Configurable Output (Redis commands, RESP)
-* Redis password-authentication
+* Redis password and ACL (`-user`) authentication
+* TLS (`-tls`, `-cacert`, `-cert`, `-key`, `-insecure`)
 
 ## Supported data types
 
@@ -56,66 +59,79 @@ consumer groups, Lua scripts / functions, ACLs, configuration) is not part of a 
 
 ## Installation
 
-Download the appropriate version for your operating system on [ŧhe release page](https://github.com/yannh/redis-dump-go/releases),
-or use the [Docker image](https://github.com/users/yannh/packages/container/package/redis-dump-go):
+Download the appropriate version for your operating system on [the release page](https://github.com/daixijun/redis-dump-go/releases),
+or use the Docker image:
 
 ```bash
-$ docker run ghcr.io/yannh/redis-dump-go:latest -h
+$ docker run ghcr.io/daixijun/redis-dump-go:latest -h
 Usage of /redis-dump-go:
 [...]
 ```
 
-This fork publishes the same images under its own namespace:
+The upstream project publishes the same images under its own namespace:
 
 ```bash
-$ docker run ghcr.io/daixijun/redis-dump-go:latest -h
+$ docker run ghcr.io/yannh/redis-dump-go:latest -h
 ```
 
-_Bandwidth costs_: Redis-dump-go is hosted on on Github Container Registry which is currently in Beta. During that period,
+_Bandwidth costs_: Redis-dump-go is hosted on Github Container Registry which is currently in Beta. During that period,
 [bandwidth is free](https://docs.github.com/en/packages/guides/about-github-container-registry). After that period,
 a Github Account might be required / bandwidth costs might be applicable.
 
 ## Run
 
 ```
-$ ./bin/redis-dump-go -h
-Usage of ./bin/redis-dump-go:
+$ redis-dump-go -h
+Usage: redis-dump-go [OPTION]...
   -batchSize int
-        HSET/RPUSH/SADD/ZADD only add 'batchSize' items at a time (default 1000)
+    	HSET/RPUSH/SADD/ZADD only add 'batchSize' items at a time (default 1000)
+  -cacert string
+    	CA Certificate file to verify with
+  -cert string
+    	Private key file to authenticate with
   -db string
-        Databases to dump - a single DB (2), a list (1,2,5) or a range (1-5). Only databases containing keys are dumped. Default: all databases
+    	Databases to dump - a single DB (2), a list (1,2,5) or a range (1-5). Only databases containing keys are dumped. Default: all databases
   -filter string
-        Key filter to use (default "*")
+    	Key filter to use (default "*")
+  -h	show help information
   -host string
-        Server host (default "127.0.0.1")
+    	Server host (default "127.0.0.1")
+  -insecure
+    	Allow insecure TLS connection by skipping cert validation
+  -key string
+    	SSL private key file path
   -n int
-        Parallel workers (default 10)
+    	Parallel workers (default 10)
   -noscan
-        Use KEYS * instead of SCAN - for Redis <=2.8
+    	Use KEYS * instead of SCAN - for Redis <=2.8
   -out string
-        Output file to write the dump to (default: stdout)
+    	Output file to write the dump to (default: stdout)
   -output string
-        Output type - can be resp or commands (default "resp")
+    	Output type - can be resp or commands (default "resp")
   -port int
-        Server port (default 6379)
-  -s    Silent mode (disable logging of progress / stats)
+    	Server port (default 6379)
+  -s	Silent mode (disable logging of progress / stats)
+  -tls
+    	Establish a secure TLS connection
   -ttl
-        Preserve Keys TTL (default true)
+    	Preserve Keys TTL (default true)
+  -user string
+    	Username
 
-$ ./bin/redis-dump-go > dump.resp
+$ redis-dump-go > dump.resp
 Database 0: 9 element dumped
 Database 1: 1 element dumped
 
 # Or write directly to a file (existing files are overwritten)
-$ ./bin/redis-dump-go -out dump.resp
+$ redis-dump-go -out dump.resp
 Database 0: 9 element dumped
 Database 1: 1 element dumped
 
 # Only dump some databases: a single one, a list or a range.
 # Databases without keys are skipped, with a warning on stderr (hidden by -s).
-$ ./bin/redis-dump-go -db 2
-$ ./bin/redis-dump-go -db 1,2,5
-$ ./bin/redis-dump-go -db 1-5 -out dump.resp
+$ redis-dump-go -db 2
+$ redis-dump-go -db 1,2,5
+$ redis-dump-go -db 1-5 -out dump.resp
 ```
 
 For password-protected Redis servers, set the shell variable REDISDUMPGO\_AUTH:
@@ -142,6 +158,19 @@ Or install the latest release directly:
 $ go install github.com/daixijun/redis-dump-go@latest
 ```
 
+## Verification
+
+`make acceptance-tests` runs the end-to-end suite in Docker. Every case seeds all core types, dumps,
+flushes, restores with `redis-cli --pipe`, then compares `DEBUG DIGEST`, the key count and the
+remaining TTL:
+
+| Server | Coverage |
+|---|---|
+| Redis 2.8.24 | built from source; SCAN and `-noscan` |
+| Redis 3.0.7, 3.2.12, 4.0.14 | SCAN and `-noscan` |
+| Redis 5.0.14 | SCAN and `-noscan`, including streams |
+| `redis:alpine` (current) | 1M keys and a 1M-entry ZSET |
+
 ## Importing the data
 
 The default `resp` output **must** be imported with `redis-cli --pipe`. Without `--pipe`, redis-cli reads the file
@@ -167,3 +196,4 @@ $ redis-cli < dump.cmd
  * By default, no cleanup is performed before inserting data. When importing the resulting file, hashes, sets and queues will be merged with data already present in the Redis. Keys restored with `DUMP`/`RESTORE` are overwritten (`RESTORE ... REPLACE`).
  * Streams are restored with `XADD` commands that preserve the original entry IDs. Consumer groups, consumers and pending messages are **not** dumped, the last generated ID is not preserved, and streams with no entries left are not recreated.
  * Hash field TTLs (Redis 7.4+) are not preserved.
+ * Hash fields are written in sorted order, so dumping the same data twice produces identical output.
