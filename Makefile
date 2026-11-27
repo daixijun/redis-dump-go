@@ -4,6 +4,10 @@
 
 RELEASE_VERSION ?= latest
 
+# GitHub-hosted runners only ship the Compose v2 plugin ("docker compose"),
+# while older local setups may only have the legacy "docker-compose" binary.
+DOCKER_COMPOSE ?= $(shell docker compose version >/dev/null 2>&1 && echo "docker compose" || echo "docker-compose")
+
 # Modules are no longer vendored, so every container build would otherwise
 # re-download them. Persisting the caches keeps builds fast and resilient to
 # transient module-proxy failures.
@@ -55,4 +59,4 @@ release:
 	docker run -e GITHUB_TOKEN -e GIT_OWNER -t $(DOCKER_CACHES) -v /var/run/docker.sock:/var/run/docker.sock -v $$PWD:/go/src/github.com/daixijun/redis-dump-go -w /go/src/github.com/daixijun/redis-dump-go goreleaser/goreleaser:v2.20.3 release --clean
 
 acceptance-tests: docker-build-static docker-build-generator-static
-	docker-compose run tests
+	$(DOCKER_COMPOSE) run tests
