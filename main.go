@@ -9,8 +9,8 @@ import (
 	"os"
 	"sync"
 
-	"github.com/yannh/redis-dump-go/pkg/config"
-	"github.com/yannh/redis-dump-go/pkg/redisdump"
+	"github.com/daixijun/redis-dump-go/pkg/config"
+	"github.com/daixijun/redis-dump-go/pkg/redisdump"
 )
 
 type progressLogger struct {

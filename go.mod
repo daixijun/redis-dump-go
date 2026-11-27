@@ -1,4 +1,4 @@
-module github.com/yannh/redis-dump-go
+module github.com/daixijun/redis-dump-go
 
 go 1.27
 

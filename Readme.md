@@ -2,6 +2,16 @@
 
 # Redis-dump-go
 
+> **Fork notice** — this repository is a fork of
+> [yannh/redis-dump-go](https://github.com/yannh/redis-dump-go), originally
+> written by [Yann Hamon](https://github.com/yannh). The original project, its
+> documentation, releases and badges referenced below remain the upstream
+> reference. This fork tracks it with a Go 1.27 toolchain and the official
+> [go-redis](https://github.com/redis/go-redis) client. Fork releases and
+> images are published at
+> [daixijun/redis-dump-go](https://github.com/daixijun/redis-dump-go/releases)
+> and `ghcr.io/daixijun/redis-dump-go`.
+
 Dump Redis keys to a file. Similar in spirit to https://www.npmjs.com/package/redis-dump and https://github.com/delano/redis-dump but:
 
 * Will dump keys across **several processes & connections**
@@ -54,6 +64,13 @@ $ docker run ghcr.io/yannh/redis-dump-go:latest -h
 Usage of /redis-dump-go:
 [...]
 ```
+
+This fork publishes the same images under its own namespace:
+
+```bash
+$ docker run ghcr.io/daixijun/redis-dump-go:latest -h
+```
+
 _Bandwidth costs_: Redis-dump-go is hosted on on Github Container Registry which is currently in Beta. During that period,
 [bandwidth is free](https://docs.github.com/en/packages/guides/about-github-container-registry). After that period,
 a Github Account might be required / bandwidth costs might be applicable.
@@ -113,7 +130,7 @@ $ redis-dump-go
 Go 1.27 or later is required.
 
 ```
-$ git clone https://github.com/yannh/redis-dump-go
+$ git clone https://github.com/daixijun/redis-dump-go
 $ cd redis-dump-go
 $ go test ./...
 $ go build
@@ -122,7 +139,7 @@ $ go build
 Or install the latest release directly:
 
 ```
-$ go install github.com/yannh/redis-dump-go@latest
+$ go install github.com/daixijun/redis-dump-go@latest
 ```
 
 ## Importing the data
