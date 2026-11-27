@@ -2,14 +2,18 @@ package redisdump
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"log"
+	"maps"
+	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	radix "github.com/mediocregopher/radix/v3"
+	"github.com/redis/go-redis/v9"
 )
 
 func ttlToRedisCmd(k string, val int64) []string {
@@ -23,15 +27,18 @@ func stringToRedisCmd(k, val string) []string {
 func hashToRedisCmds(hashKey string, val map[string]string, batchSize int) [][]string {
 	cmds := [][]string{}
 
+	// Field order is irrelevant to Redis, but iterating the map directly would
+	// make dumps of the same data differ between runs. Sorting keeps dumps
+	// reproducible and diffable.
 	cmd := []string{"HSET", hashKey}
 	n := 0
-	for k, v := range val {
+	for _, k := range slices.Sorted(maps.Keys(val)) {
 		if n >= batchSize {
 			n = 0
 			cmds = append(cmds, cmd)
 			cmd = []string{"HSET", hashKey}
 		}
-		cmd = append(cmd, k, v)
+		cmd = append(cmd, k, val[k])
 		n++
 	}
 
@@ -120,9 +127,37 @@ type streamEntry struct {
 	Fields []string
 }
 
-// UnmarshalRESP decodes a stream entry ([id, [field, value, ...]]) as returned by XRANGE.
-func (e *streamEntry) UnmarshalRESP(br *bufio.Reader) error {
-	return radix.Tuple{&e.ID, &e.Fields}.UnmarshalRESP(br)
+// parseStreamEntries decodes the reply of XRANGE ([id, [field, value, ...]]).
+// Field order is preserved so that XADD replays the stream verbatim.
+func parseStreamEntries(raw interface{}) ([]streamEntry, error) {
+	arr, ok := raw.([]interface{})
+	if !ok {
+		return nil, fmt.Errorf("unexpected XRANGE reply type %T", raw)
+	}
+
+	entries := make([]streamEntry, 0, len(arr))
+	for _, item := range arr {
+		tuple, ok := item.([]interface{})
+		if !ok || len(tuple) != 2 {
+			return nil, fmt.Errorf("unexpected XRANGE entry type %T", item)
+		}
+
+		fields, ok := tuple[1].([]interface{})
+		if !ok {
+			return nil, fmt.Errorf("unexpected XRANGE fields type %T", tuple[1])
+		}
+
+		entry := streamEntry{
+			ID:     fmt.Sprint(tuple[0]),
+			Fields: make([]string, 0, len(fields)),
+		}
+		for _, f := range fields {
+			entry.Fields = append(entry.Fields, fmt.Sprint(f))
+		}
+		entries = append(entries, entry)
+	}
+
+	return entries, nil
 }
 
 // We replay streams by adding each entry back with its original ID
@@ -230,58 +265,140 @@ func RESPSerializer(cmd []string) string {
 	return buf.String()
 }
 
-type radixCmder func(rcv interface{}, cmd string, args ...string) radix.CmdAction
+// redisClient is the subset of go-redis functionality used by the dumper.
+// Keeping it as a narrow interface (rather than *redis.Client) is what makes
+// the dumper testable without a live server.
+type redisClient interface {
+	Do(ctx context.Context, args ...interface{}) (interface{}, error)
+	Scan(ctx context.Context, cursor uint64, match string, count int64) ([]string, uint64, error)
+	Close() error
+}
 
-func dumpKeys(client radix.Client, cmd radixCmder, keys []string, withTTL bool, batchSize int, logger *log.Logger, serializer Serializer) error {
+// goRedisClient adapts *redis.Client to redisClient.
+type goRedisClient struct {
+	*redis.Client
+}
+
+func (c goRedisClient) Do(ctx context.Context, args ...interface{}) (interface{}, error) {
+	return c.Client.Do(ctx, args...).Result()
+}
+
+func (c goRedisClient) Scan(ctx context.Context, cursor uint64, match string, count int64) ([]string, uint64, error) {
+	return c.Client.Scan(ctx, cursor, match, count).Result()
+}
+
+func doString(ctx context.Context, client redisClient, args ...interface{}) (string, error) {
+	v, err := client.Do(ctx, args...)
+	if err != nil {
+		return "", err
+	}
+
+	switch v := v.(type) {
+	case string:
+		return v, nil
+	case nil:
+		return "", nil
+	default:
+		return fmt.Sprint(v), nil
+	}
+}
+
+func doStringSlice(ctx context.Context, client redisClient, args ...interface{}) ([]string, error) {
+	v, err := client.Do(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	if v == nil {
+		return nil, nil
+	}
+
+	arr, ok := v.([]interface{})
+	if !ok {
+		return nil, fmt.Errorf("unexpected reply type %T for %s", v, args[0])
+	}
+
+	out := make([]string, len(arr))
+	for i, item := range arr {
+		out[i] = fmt.Sprint(item)
+	}
+
+	return out, nil
+}
+
+func doInt64(ctx context.Context, client redisClient, args ...interface{}) (int64, error) {
+	v, err := client.Do(ctx, args...)
+	if err != nil {
+		return 0, err
+	}
+
+	switch v := v.(type) {
+	case int64:
+		return v, nil
+	case nil:
+		return 0, nil
+	default:
+		return 0, fmt.Errorf("unexpected reply type %T for %s", v, args[0])
+	}
+}
+
+func dumpKeys(ctx context.Context, client redisClient, keys []string, withTTL bool, batchSize int, logger *log.Logger, serializer Serializer) error {
 	var err error
 
 	for _, key := range keys {
 		var redisCmds [][]string
 		keyType := ""
 
-		err = client.Do(cmd(&keyType, "TYPE", key))
+		keyType, err = doString(ctx, client, "TYPE", key)
 		if err != nil {
 			return err
 		}
 		switch keyType {
 		case "string":
 			var val string
-			if err = client.Do(cmd(&val, "GET", key)); err != nil {
+			if val, err = doString(ctx, client, "GET", key); err != nil {
 				return err
 			}
 			redisCmds = [][]string{stringToRedisCmd(key, val)}
 
 		case "list":
 			var val []string
-			if err = client.Do(cmd(&val, "LRANGE", key, "0", "-1")); err != nil {
+			if val, err = doStringSlice(ctx, client, "LRANGE", key, "0", "-1"); err != nil {
 				return err
 			}
 			redisCmds = listToRedisCmds(key, val, batchSize)
 
 		case "set":
 			var val []string
-			if err = client.Do(cmd(&val, "SMEMBERS", key)); err != nil {
+			if val, err = doStringSlice(ctx, client, "SMEMBERS", key); err != nil {
 				return err
 			}
 			redisCmds = setToRedisCmds(key, val, batchSize)
 
 		case "hash":
-			var val map[string]string
-			if err = client.Do(cmd(&val, "HGETALL", key)); err != nil {
+			var pairs []string
+			if pairs, err = doStringSlice(ctx, client, "HGETALL", key); err != nil {
 				return err
+			}
+			val := make(map[string]string, len(pairs)/2)
+			for i := 0; i+1 < len(pairs); i += 2 {
+				val[pairs[i]] = pairs[i+1]
 			}
 			redisCmds = hashToRedisCmds(key, val, batchSize)
 
 		case "zset":
 			var val []string
-			if err = client.Do(cmd(&val, "ZRANGEBYSCORE", key, "-inf", "+inf", "WITHSCORES")); err != nil {
+			if val, err = doStringSlice(ctx, client, "ZRANGEBYSCORE", key, "-inf", "+inf", "WITHSCORES"); err != nil {
 				return err
 			}
 			redisCmds = zsetToRedisCmds(key, val, batchSize)
 
 		case "stream":
-			var val []streamEntry
-			if err = client.Do(cmd(&val, "XRANGE", key, "-", "+")); err != nil {
+			raw, err := client.Do(ctx, "XRANGE", key, "-", "+")
+			if err != nil {
+				return err
+			}
+			val, err := parseStreamEntries(raw)
+			if err != nil {
 				return err
 			}
 			redisCmds = streamToRedisCmds(key, val)
@@ -293,7 +410,7 @@ func dumpKeys(client radix.Client, cmd radixCmder, keys []string, withTTL bool, 
 			// arrays, module types such as RedisJSON, TimeSeries or RedisBloom)
 			// are dumped verbatim and restored with RESTORE.
 			var val string
-			if err = client.Do(cmd(&val, "DUMP", key)); err != nil {
+			if val, err = doString(ctx, client, "DUMP", key); err != nil {
 				return err
 			}
 			redisCmds = dumpToRedisCmds(key, val)
@@ -305,7 +422,7 @@ func dumpKeys(client radix.Client, cmd radixCmder, keys []string, withTTL bool, 
 
 		if withTTL {
 			var ttl int64
-			if err = client.Do(cmd(&ttl, "TTL", key)); err != nil {
+			if ttl, err = doInt64(ctx, client, "TTL", key); err != nil {
 				return err
 			}
 			if ttl > 0 {
@@ -318,9 +435,9 @@ func dumpKeys(client radix.Client, cmd radixCmder, keys []string, withTTL bool, 
 	return nil
 }
 
-func dumpKeysWorker(client radix.Client, keyBatches <-chan []string, withTTL bool, batchSize int, logger *log.Logger, serializer Serializer, errors chan<- error, done chan<- bool) {
+func dumpKeysWorker(ctx context.Context, client redisClient, keyBatches <-chan []string, withTTL bool, batchSize int, logger *log.Logger, serializer Serializer, errors chan<- error, done chan<- bool) {
 	for keyBatch := range keyBatches {
-		if err := dumpKeys(client, radix.Cmd, keyBatch, withTTL, batchSize, logger, serializer); err != nil {
+		if err := dumpKeys(ctx, client, keyBatch, withTTL, batchSize, logger, serializer); err != nil {
 			errors <- err
 		}
 	}
@@ -359,28 +476,39 @@ func parseKeyspaceInfo(keyspaceInfo string) ([]uint8, error) {
 	return dbs, nil
 }
 
-func getDBIndexes(client *radix.Pool) ([]uint8, error) {
-	var keyspaceInfo string
-	if err := client.Do(radix.Cmd(&keyspaceInfo, "INFO", "keyspace")); err != nil {
+func getDBIndexes(ctx context.Context, client redisClient) ([]uint8, error) {
+	ks, err := doString(ctx, client, "INFO", "keyspace")
+	if err != nil {
 		return nil, err
 	}
 
-	return parseKeyspaceInfo(keyspaceInfo)
+	return parseKeyspaceInfo(ks)
 }
 
-func scanKeys(client radix.Client, cmd radixCmder, db uint8, keyBatchSize int, filter string, keyBatches chan<- []string, progressNotifications chan<- ProgressNotification) error {
-	s := radix.NewScanner(client, radix.ScanOpts{Command: "SCAN", Pattern: filter, Count: keyBatchSize})
+func scanKeys(ctx context.Context, client redisClient, db uint8, keyBatchSize int, filter string, keyBatches chan<- []string, progressNotifications chan<- ProgressNotification) error {
+	var cursor uint64
 
 	nProcessed := 0
-	var key string
 	var keyBatch []string
-	for s.Next(&key) {
-		keyBatch = append(keyBatch, key)
-		if len(keyBatch) >= keyBatchSize {
-			nProcessed += len(keyBatch)
-			keyBatches <- keyBatch
-			keyBatch = nil
-			progressNotifications <- ProgressNotification{Db: db, Done: nProcessed}
+	for {
+		keys, next, err := client.Scan(ctx, cursor, filter, int64(keyBatchSize))
+		if err != nil {
+			return err
+		}
+
+		for _, key := range keys {
+			keyBatch = append(keyBatch, key)
+			if len(keyBatch) >= keyBatchSize {
+				nProcessed += len(keyBatch)
+				keyBatches <- keyBatch
+				keyBatch = nil
+				progressNotifications <- ProgressNotification{Db: db, Done: nProcessed}
+			}
+		}
+
+		cursor = next
+		if cursor == 0 {
+			break
 		}
 	}
 
@@ -388,20 +516,12 @@ func scanKeys(client radix.Client, cmd radixCmder, db uint8, keyBatchSize int, f
 	nProcessed += len(keyBatch)
 	progressNotifications <- ProgressNotification{Db: db, Done: nProcessed}
 
-	return s.Close()
+	return nil
 }
 
-func min(a, b int) int {
-	if a <= b {
-		return a
-	}
-	return b
-}
-
-func scanKeysLegacy(client radix.Client, cmd radixCmder, db uint8, keyBatchSize int, filter string, keyBatches chan<- []string, progressNotifications chan<- ProgressNotification) error {
-	var err error
-	var keys []string
-	if err = client.Do(cmd(&keys, "KEYS", filter)); err != nil {
+func scanKeysLegacy(ctx context.Context, client redisClient, db uint8, keyBatchSize int, filter string, keyBatches chan<- []string, progressNotifications chan<- ProgressNotification) error {
+	keys, err := doStringSlice(ctx, client, "KEYS", filter)
+	if err != nil {
 		return err
 	}
 
@@ -416,43 +536,52 @@ func scanKeysLegacy(client radix.Client, cmd radixCmder, db uint8, keyBatchSize 
 	return nil
 }
 
-// RedisURL builds a connect URL given a Host, port, db & password
-func RedisURL(redisHost string, redisPort string) string {
-	return fmt.Sprintf("redis://%s:%s", redisHost, redisPort)
-}
-
-func redisDialOpts(redisUsername string, redisPassword string, tlsHandler *TlsHandler, db *uint8) ([]radix.DialOpt, error) {
-	dialOpts := []radix.DialOpt{
-		radix.DialTimeout(5 * time.Minute),
+// redisOptions builds the go-redis options for a connection to db.
+// Timeouts and retries are set explicitly so that dumping a large key gets a
+// generous read window instead of go-redis' 5s default, and so that a failed
+// command is reported rather than silently retried.
+func redisOptions(redisUsername string, redisPassword string, tlsHandler *TlsHandler, db *uint8, nWorkers int) (*redis.Options, error) {
+	opts := &redis.Options{
+		DialTimeout:  5 * time.Minute,
+		ReadTimeout:  5 * time.Minute,
+		WriteTimeout: 5 * time.Minute,
+		// The scanner shares this client with the workers: one connection per
+		// worker plus one for the SCAN loop keeps the scanner from waiting on
+		// a busy pool.
+		PoolSize:   nWorkers + 1,
+		Protocol:   2, // RESP2 keeps replies in the flat shapes parsed below
+		MaxRetries: -1,
 	}
+
 	if redisPassword != "" {
+		opts.Password = redisPassword
 		if redisUsername != "" {
-			dialOpts = append(dialOpts, radix.DialAuthUser(redisUsername, redisPassword))
-		} else {
-			dialOpts = append(dialOpts, radix.DialAuthPass(redisPassword))
+			opts.Username = redisUsername
 		}
 	}
+
 	if tlsHandler != nil {
 		tlsCfg, err := tlsConfig(tlsHandler)
 		if err != nil {
 			return nil, err
 		}
-		dialOpts = append(dialOpts, radix.DialUseTLS(tlsCfg))
+		opts.TLSConfig = tlsCfg
 	}
 
 	if db != nil {
-		dialOpts = append(dialOpts, radix.DialSelectDB(int(*db)))
+		opts.DB = int(*db)
 	}
 
-	return dialOpts, nil
+	return opts, nil
 }
 
-func dumpDB(client radix.Client, db *uint8, filter string, nWorkers int, withTTL bool, batchSize int, noscan bool, logger *log.Logger, serializer Serializer, progress chan<- ProgressNotification) error {
-	keyGenerator := scanKeys
-	if noscan {
-		keyGenerator = scanKeysLegacy
-	}
+func newClient(host string, port int, opts *redis.Options) redisClient {
+	opts.Addr = net.JoinHostPort(host, strconv.Itoa(port))
 
+	return goRedisClient{redis.NewClient(opts)}
+}
+
+func dumpDB(ctx context.Context, client redisClient, db *uint8, filter string, nWorkers int, withTTL bool, batchSize int, noscan bool, logger *log.Logger, serializer Serializer, progress chan<- ProgressNotification) error {
 	logger.Print(serializer([]string{"SELECT", fmt.Sprint(*db)}))
 
 	errors := make(chan error)
@@ -469,10 +598,15 @@ func dumpDB(client radix.Client, db *uint8, filter string, nWorkers int, withTTL
 	done := make(chan bool)
 	keyBatches := make(chan []string)
 	for i := 0; i < nWorkers; i++ {
-		go dumpKeysWorker(client, keyBatches, withTTL, batchSize, logger, serializer, errors, done)
+		go dumpKeysWorker(ctx, client, keyBatches, withTTL, batchSize, logger, serializer, errors, done)
 	}
 
-	scanErr := keyGenerator(client, radix.Cmd, *db, 100, filter, keyBatches, progress)
+	var scanErr error
+	if noscan {
+		scanErr = scanKeysLegacy(ctx, client, *db, 100, filter, keyBatches, progress)
+	} else {
+		scanErr = scanKeys(ctx, client, *db, 100, filter, keyBatches, progress)
+	}
 	close(keyBatches)
 
 	for i := 0; i < nWorkers; i++ {
@@ -547,24 +681,14 @@ func warnSkippedDBs(skipped []uint8, silent bool) {
 // dumped: if dbs is empty every such database is dumped, otherwise only the
 // ones listed in dbs. Progress notification informations are regularly sent
 // to the channel progressNotifications
-func DumpServer(s Host, dbs []uint8, filter string, nWorkers int, withTTL bool, batchSize int, noscan bool, silent bool, logger *log.Logger, serializer func([]string) string, progress chan<- ProgressNotification) error {
-	redisURL := RedisURL(s.Host, fmt.Sprint(s.Port))
-	getConnFunc := func(db *uint8) func(network, addr string) (radix.Conn, error) {
-		return func(network, addr string) (radix.Conn, error) {
-			dialOpts, err := redisDialOpts(s.Username, s.Password, s.TlsHandler, db)
-			if err != nil {
-				return nil, err
-			}
-
-			return radix.Dial(network, addr, dialOpts...)
-		}
-	}
-
-	client, err := radix.NewPool("tcp", redisURL, nWorkers, radix.PoolConnFunc(getConnFunc(nil)))
+func DumpServer(ctx context.Context, s Host, dbs []uint8, filter string, nWorkers int, withTTL bool, batchSize int, noscan bool, silent bool, logger *log.Logger, serializer func([]string) string, progress chan<- ProgressNotification) error {
+	opts, err := redisOptions(s.Username, s.Password, s.TlsHandler, nil, nWorkers)
 	if err != nil {
 		return err
 	}
-	existingDBs, err := getDBIndexes(client)
+
+	client := newClient(s.Host, s.Port, opts)
+	existingDBs, err := getDBIndexes(ctx, client)
 	client.Close()
 	if err != nil {
 		return err
@@ -580,15 +704,17 @@ func DumpServer(s Host, dbs []uint8, filter string, nWorkers int, withTTL bool, 
 
 	var dumpErr error
 	for _, db := range dbs {
-		client, err := radix.NewPool("tcp", redisURL, nWorkers, radix.PoolConnFunc(getConnFunc(&db)))
+		opts, err := redisOptions(s.Username, s.Password, s.TlsHandler, &db, nWorkers)
 		if err != nil {
 			return err
 		}
+
+		client := newClient(s.Host, s.Port, opts)
 		defer client.Close()
 
 		// Keep dumping the remaining databases even if one of them failed,
 		// so that a single bad key does not prevent a partial recovery.
-		if err = dumpDB(client, &db, filter, nWorkers, withTTL, batchSize, noscan, logger, serializer, progress); err != nil && dumpErr == nil {
+		if err = dumpDB(ctx, client, &db, filter, nWorkers, withTTL, batchSize, noscan, logger, serializer, progress); err != nil && dumpErr == nil {
 			dumpErr = err
 		}
 	}

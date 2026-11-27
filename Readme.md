@@ -22,7 +22,7 @@ Warning: like similar tools, Redis-dump-go does NOT provide Point-in-Time backup
 
 ## Supported data types
 
-Every key type can be dumped, from Redis 4.x up to the latest version. Core types are replayed with
+Every key type can be dumped, from Redis 2.8 up to the latest version. Core types are replayed with
 regular commands, so they can be imported into older servers as well. Everything else is dumped
 byte-for-byte with `DUMP` and restored with `RESTORE`.
 

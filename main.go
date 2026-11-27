@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -125,7 +126,7 @@ func realMain() int {
 		TlsHandler: tlshandler,
 	}
 
-	if err = redisdump.DumpServer(s, c.Dbs, c.Filter, c.NWorkers, c.WithTTL, c.BatchSize, c.Noscan, c.Silent, logger, serializer, progressNotifs); err != nil {
+	if err = redisdump.DumpServer(context.Background(), s, c.Dbs, c.Filter, c.NWorkers, c.WithTTL, c.BatchSize, c.Noscan, c.Silent, logger, serializer, progressNotifs); err != nil {
 		fmt.Fprintf(os.Stderr, "%s\n", err)
 		return 1
 	}

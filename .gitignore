@@ -3,3 +3,4 @@ bin
 acceptance-tests/tests/tls
 .idea
 vendor
+acceptance-tests/backup

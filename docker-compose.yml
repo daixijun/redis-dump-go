@@ -25,6 +25,17 @@ services:
         protocol: tcp
         mode: host
     entrypoint: ["/usr/local/bin/redis-server", "/usr/local/etc/redis/with_username_and_password.conf"]
+  # Older Redis releases the client must stay compatible with.
+  redis28:
+    build: ./acceptance-tests/redis-2.8
+  redis30:
+    image: "redis:3.0.7"
+  redis32:
+    image: "redis:3.2"
+  redis40:
+    image: "redis:4.0"
+  redis50:
+    image: "redis:5.0"
   tests:
     image: "alpine:latest"
     volumes:
@@ -35,5 +46,10 @@ services:
       - "redis"
       - "redis_with_password"
       - "redis_with_username_and_password"
+      - "redis28"
+      - "redis30"
+      - "redis32"
+      - "redis40"
+      - "redis50"
     working_dir: /acceptance-tests
     entrypoint: ["/acceptance-tests/entrypoint.sh"]

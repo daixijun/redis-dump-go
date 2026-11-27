@@ -2,6 +2,10 @@ module github.com/yannh/redis-dump-go
 
 go 1.27
 
-require github.com/mediocregopher/radix/v3 v3.8.1
+require github.com/redis/go-redis/v9 v9.24.0
 
-require golang.org/x/xerrors v0.0.0-20191011141410-1b5146add898 // indirect
+require (
+	github.com/cespare/xxhash/v2 v2.3.0 // indirect
+	go.uber.org/atomic v1.12.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+)

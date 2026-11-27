@@ -5,7 +5,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"io/ioutil"
+	"os"
 )
 
 type TlsHandler struct {
@@ -48,7 +48,7 @@ func tlsConfig(tlsHandler *TlsHandler) (*tls.Config, error) {
 	certPool := x509.NewCertPool()
 	// ca cert is optional
 	if tlsHandler.caCertPath != "" {
-		pem, err := ioutil.ReadFile(tlsHandler.caCertPath)
+		pem, err := os.ReadFile(tlsHandler.caCertPath)
 		if err != nil {
 			return nil, fmt.Errorf("connectionpool: unable to open CA certs: %v", err)
 		}

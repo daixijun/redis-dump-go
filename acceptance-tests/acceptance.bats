@@ -42,3 +42,30 @@
   run tests/1mkeys.sh
   [ "$status" -eq 0 ]
 }
+
+# Old servers predate HELLO, ACL and the RESP3 handshake, so these tests guard
+# the client compatibility path. Streams only exist from Redis 5.0.
+@test "Dumps and restores Redis 2.8" {
+  run tests/old-versions.sh redis28 6379 0
+  [ "$status" -eq 0 ]
+}
+
+@test "Dumps and restores Redis 3.0" {
+  run tests/old-versions.sh redis30 6379 0
+  [ "$status" -eq 0 ]
+}
+
+@test "Dumps and restores Redis 3.2" {
+  run tests/old-versions.sh redis32 6379 0
+  [ "$status" -eq 0 ]
+}
+
+@test "Dumps and restores Redis 4.0" {
+  run tests/old-versions.sh redis40 6379 0
+  [ "$status" -eq 0 ]
+}
+
+@test "Dumps and restores Redis 5.0" {
+  run tests/old-versions.sh redis50 6379 1
+  [ "$status" -eq 0 ]
+}

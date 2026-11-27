@@ -1,16 +1,14 @@
 package redisdump
 
 import (
-	"bufio"
 	"bytes"
-	"fmt"
-	"io"
+	"context"
 	"log"
 	"regexp"
 	"strings"
 	"testing"
 
-	"github.com/mediocregopher/radix/v3"
+	"github.com/redis/go-redis/v9"
 )
 
 func testEqString(a, b []string) bool {
@@ -104,6 +102,26 @@ func TestHashToRedisCmds(t *testing.T) {
 				if found == false {
 					t.Errorf("Failed generating redis command from Hash for: %s %s, got %s", test.key, test.value, res)
 				}
+			}
+		}
+	}
+}
+
+func TestHashToRedisCmdsIsDeterministic(t *testing.T) {
+	val := map[string]string{"d": "4", "b": "2", "a": "1", "c": "3"}
+	expected := [][]string{
+		{"HSET", "h", "a", "1", "b", "2"},
+		{"HSET", "h", "c", "3", "d", "4"},
+	}
+
+	for i := 0; i < 20; i++ {
+		got := hashToRedisCmds("h", val, 2)
+		if len(got) != len(expected) {
+			t.Fatalf("iteration %d: expected %d commands, got %d", i, len(expected), len(got))
+		}
+		for j := range expected {
+			if !testEqString(got[j], expected[j]) {
+				t.Fatalf("iteration %d: expected %v, got %v", i, expected, got)
 			}
 		}
 	}
@@ -299,200 +317,80 @@ func TestParseKeyspaceInfo(t *testing.T) {
 	}
 }
 
-func TestRedisDialOpts(t *testing.T) {
-	for i, testCase := range []struct {
-		redisUsername string
-		redisPassword string
-		tlsHandler    *TlsHandler
-		db            uint8
-		nDialOpts     int
-		err           error
-	}{
-		{
-			"",
-			"",
-			nil,
-			1,
-			2,
-			nil,
-		}, {
-			"",
-			"test",
-			&TlsHandler{},
-			1,
-			4,
-			nil,
-		}, {
-			"test",
-			"test",
-			&TlsHandler{},
-			1,
-			4,
-			nil,
-		},
-	} {
-		dOpts, err := redisDialOpts(testCase.redisUsername, testCase.redisPassword, testCase.tlsHandler, &testCase.db)
-		if err != testCase.err {
-			t.Errorf("expected error to be %+v, got %+v", testCase.err, err)
-		}
+func TestRedisOptions(t *testing.T) {
+	const nWorkers = 7
 
-		// DialOpts are functions and are pretty difficult to compare :(
-		// "Functions are equal only if they are both nil"
-		// Therefore we only compare that we are getting the right amount
-		if len(dOpts) != testCase.nDialOpts {
-			t.Errorf("test %d, expected %d dialOpts, got %d", i, testCase.nDialOpts, len(dOpts))
-		}
+	base := func(u, p string, tls *TlsHandler, db *uint8) (*redis.Options, error) {
+		return redisOptions(u, p, tls, db, nWorkers)
+	}
 
+	o, err := base("", "", nil, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if o.Username != "" || o.Password != "" || o.TLSConfig != nil || o.DB != 0 {
+		t.Errorf("unexpected defaults: %+v", o)
+	}
+	if o.PoolSize != nWorkers+1 || o.Protocol != 2 || o.MaxRetries != -1 {
+		t.Errorf("unexpected pool/retry settings: %+v", o)
+	}
+
+	o, _ = base("alice", "secret", nil, ptrUint8(3))
+	if o.Username != "alice" || o.Password != "secret" || o.DB != 3 {
+		t.Errorf("credentials/db not applied: %+v", o)
+	}
+
+	o, err = base("", "", &TlsHandler{}, nil)
+	if err != nil {
+		t.Fatalf("unexpected TLS error: %v", err)
+	}
+	if o.TLSConfig == nil {
+		t.Errorf("TLS config not applied: %+v", o)
 	}
 }
 
-type mockRadixClient struct{}
+func ptrUint8(v uint8) *uint8 { return &v }
 
-func (m *mockRadixClient) Do(action radix.Action) error {
-	return action.Run(nil)
-}
-func (m *mockRadixClient) Close() error {
-	return nil
-}
+type mockRedisClient struct{}
 
-type mockRadixAction struct {
-	rcv  interface{}
-	cmd  string
-	args []string
+func (m *mockRedisClient) Close() error { return nil }
+
+func (m *mockRedisClient) Scan(ctx context.Context, cursor uint64, match string, count int64) ([]string, uint64, error) {
+	return nil, 0, nil
 }
 
-func (m *mockRadixAction) Keys() []string {
-	return nil
-}
-
-func (m *mockRadixAction) Run(conn radix.Conn) error {
-	if m.cmd == "TYPE" {
-		key := m.args[0]
-		// if the key name contains string, the object is of type string
-		if strings.Contains(key, "string") {
-			switch v := m.rcv.(type) {
-			case *string:
-				*v = "string"
+func (m *mockRedisClient) Do(ctx context.Context, args ...interface{}) (interface{}, error) {
+	cmd := args[0].(string)
+	switch cmd {
+	case "TYPE":
+		key := args[1].(string)
+		for _, tp := range []string{"string", "list", "zset", "stream"} {
+			if strings.Contains(key, tp) {
+				return tp, nil
 			}
 		}
-		if strings.Contains(key, "list") {
-			switch v := m.rcv.(type) {
-			case *string:
-				*v = "list"
-			}
-		}
-		if strings.Contains(key, "zset") {
-			switch v := m.rcv.(type) {
-			case *string:
-				*v = "zset"
-			}
-		}
-		if strings.Contains(key, "stream") {
-			switch v := m.rcv.(type) {
-			case *string:
-				*v = "stream"
-			}
-		}
-
-		return nil
+		return "", nil
+	case "GET":
+		return "stringvalue", nil
+	case "TTL":
+		return int64(5), nil
+	case "KEYS":
+		return []interface{}{"key1", "key2", "key3", "key4", "key5"}, nil
+	case "LRANGE":
+		return []interface{}{"listkey1", "listval1", "listkey2", "listval2"}, nil
+	case "HGETALL", "SMEMBERS":
+		return []interface{}{}, nil
+	case "ZRANGEBYSCORE":
+		return []interface{}{"listkey1", "1", "listkey2", "2"}, nil
+	case "XRANGE":
+		return []interface{}{
+			[]interface{}{"1-1", []interface{}{"field1", "value1", "field2", "value2"}},
+			[]interface{}{"2-2", []interface{}{"field3", "value3"}},
+		}, nil
+	case "DUMP":
+		return "\x00dump\x01payload\x00", nil
 	}
-
-	if m.cmd == "GET" {
-		switch v := m.rcv.(type) {
-		case *string:
-			*v = "stringvalue"
-		default:
-			fmt.Printf("DEFAULT")
-		}
-
-		return nil
-	}
-
-	if m.cmd == "TTL" {
-		switch v := m.rcv.(type) {
-		case *int64:
-			*v = 5
-		}
-
-		return nil
-	}
-
-	if m.cmd == "KEYS" {
-		switch v := m.rcv.(type) {
-		case *[]string:
-			a := []string{"key1", "key2", "key3", "key4", "key5"}
-			*v = a
-		}
-
-		return nil
-	}
-
-	if m.cmd == "LRANGE" {
-		switch v := m.rcv.(type) {
-		case *[]string:
-			a := []string{"listkey1", "listval1", "listkey2", "listval2"}
-			*v = a
-
-		default:
-			fmt.Printf("ERROR")
-		}
-		return nil
-	}
-
-	if m.cmd == "DUMP" {
-		switch v := m.rcv.(type) {
-		case *string:
-			*v = "\x00dump\x01payload\x00"
-
-		default:
-			fmt.Printf("ERROR")
-		}
-		return nil
-	}
-
-	if m.cmd == "XRANGE" {
-		switch v := m.rcv.(type) {
-		case *[]streamEntry:
-			*v = []streamEntry{
-				{ID: "1-1", Fields: []string{"field1", "value1", "field2", "value2"}},
-				{ID: "2-2", Fields: []string{"field3", "value3"}},
-			}
-
-		default:
-			fmt.Printf("ERROR")
-		}
-		return nil
-	}
-
-	if m.cmd == "ZRANGEBYSCORE" {
-		switch v := m.rcv.(type) {
-		case *[]string:
-			a := []string{"listkey1", "1", "listkey2", "2"}
-			*v = a
-
-		default:
-			fmt.Printf("ERROR")
-		}
-		return nil
-	}
-
-	return nil
-}
-
-func (m *mockRadixAction) MarshalRESP(io.Writer) error {
-	return nil
-}
-
-func (m *mockRadixAction) UnmarshalRESP(reader *bufio.Reader) error {
-	return nil
-}
-
-func getMockRadixAction(rcv interface{}, cmd string, args ...string) radix.CmdAction {
-	return &mockRadixAction{
-		rcv:  rcv,
-		cmd:  cmd,
-		args: args,
-	}
+	return nil, nil
 }
 
 func TestDumpKeys(t *testing.T) {
@@ -532,10 +430,10 @@ func TestDumpKeys(t *testing.T) {
 			"^RESTORE somejson 0 \"\\\\x00dump\\\\x01payload\\\\x00\" REPLACE\n$",
 		},
 	} {
-		var m mockRadixClient
+		var m mockRedisClient
 		var b bytes.Buffer
 		l := log.New(&b, "", 0)
-		err := dumpKeys(&m, getMockRadixAction, testCase.keys, testCase.withTTL, 5, l, RedisCmdSerializer)
+		err := dumpKeys(context.Background(), &m, testCase.keys, testCase.withTTL, 5, l, RedisCmdSerializer)
 		if err != nil {
 			t.Errorf("received error %+v", err)
 		}
@@ -608,7 +506,7 @@ func TestScanKeysLegacy(t *testing.T) {
 			nil,
 		},
 	} {
-		var m mockRadixClient
+		var m mockRedisClient
 		keyBatches := make(chan []string)
 
 		n := 0
@@ -620,7 +518,7 @@ func TestScanKeysLegacy(t *testing.T) {
 			done <- true
 		}()
 
-		err := scanKeysLegacy(&m, getMockRadixAction, 0, 100, "*", keyBatches, nil)
+		err := scanKeysLegacy(context.Background(), &m, 0, 100, "*", keyBatches, nil)
 		close(keyBatches)
 		<-done
 		if err != testCase.err {
