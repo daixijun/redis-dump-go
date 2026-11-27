@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"log"
@@ -72,7 +73,8 @@ func realMain() int {
 		serializer = redisdump.RedisCmdSerializer
 
 	default:
-		log.Fatalf("Failed parsing parameter flag: can only be resp or json")
+		fmt.Fprintln(os.Stderr, "Failed parsing parameter flag: can only be resp or commands")
+		return 1
 	}
 
 	redisPassword := os.Getenv("REDISDUMPGO_AUTH")
@@ -99,15 +101,21 @@ func realMain() int {
 		wg.Done()
 	}()
 
-	logger := log.New(os.Stdout, "", 0)
-
-	var db = new(uint8)
-	// If the user passed a db as parameter, we only dump that db
-	if c.Db >= 0 {
-		*db = uint8(c.Db)
-	} else {
-		db = redisdump.AllDBs
+	var outFile *os.File
+	outWriter := io.Writer(os.Stdout)
+	if c.Out != "" {
+		outFile, err = os.Create(c.Out)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "failed creating output file: %s\n", err.Error())
+			return 1
+		}
+		defer outFile.Close()
+		outWriter = outFile
 	}
+	bufferedOut := bufio.NewWriter(outWriter)
+	defer bufferedOut.Flush()
+
+	logger := log.New(bufferedOut, "", 0)
 
 	s := redisdump.Host{
 		Host:       c.Host,
@@ -117,8 +125,13 @@ func realMain() int {
 		TlsHandler: tlshandler,
 	}
 
-	if err = redisdump.DumpServer(s, db, c.Filter, c.NWorkers, c.WithTTL, c.BatchSize, c.Noscan, logger, serializer, progressNotifs); err != nil {
-		fmt.Fprintf(os.Stderr, "%s", err)
+	if err = redisdump.DumpServer(s, c.Dbs, c.Filter, c.NWorkers, c.WithTTL, c.BatchSize, c.Noscan, c.Silent, logger, serializer, progressNotifs); err != nil {
+		fmt.Fprintf(os.Stderr, "%s\n", err)
+		return 1
+	}
+
+	if err = bufferedOut.Flush(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed writing to output: %s\n", err.Error())
 		return 1
 	}
 

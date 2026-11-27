@@ -12,8 +12,6 @@ import (
 	radix "github.com/mediocregopher/radix/v3"
 )
 
-var AllDBs *uint8 = nil
-
 func ttlToRedisCmd(k string, val int64) []string {
 	return []string{"EXPIREAT", k, fmt.Sprint(time.Now().Unix() + val)}
 }
@@ -116,7 +114,91 @@ func zsetToRedisCmds(zsetKey string, val []string, batchSize int) [][]string {
 	return cmds
 }
 
+// streamEntry is a single entry of a Redis stream, as returned by XRANGE.
+type streamEntry struct {
+	ID     string
+	Fields []string
+}
+
+// UnmarshalRESP decodes a stream entry ([id, [field, value, ...]]) as returned by XRANGE.
+func (e *streamEntry) UnmarshalRESP(br *bufio.Reader) error {
+	return radix.Tuple{&e.ID, &e.Fields}.UnmarshalRESP(br)
+}
+
+// We replay streams by adding each entry back with its original ID
+func streamToRedisCmds(streamKey string, entries []streamEntry) [][]string {
+	cmds := make([][]string, 0, len(entries))
+
+	for _, entry := range entries {
+		cmd := []string{"XADD", streamKey, entry.ID}
+		cmd = append(cmd, entry.Fields...)
+		cmds = append(cmds, cmd)
+	}
+
+	return cmds
+}
+
+// dumpToRedisCmds builds the RESTORE command for a serialized key.
+// An empty payload means the key disappeared between TYPE and DUMP.
+func dumpToRedisCmds(key, payload string) [][]string {
+	if payload == "" {
+		return nil
+	}
+
+	return [][]string{{"RESTORE", key, "0", payload, "REPLACE"}}
+}
+
 type Serializer func([]string) string
+
+// cmdArgNeedsQuoting reports whether arg must be quoted for redis-cli's inline parser
+func cmdArgNeedsQuoting(arg string) bool {
+	if len(arg) == 0 {
+		return true
+	}
+
+	for i := 0; i < len(arg); i++ {
+		c := arg[i]
+		if c < 0x20 || c == 0x7f || c == ' ' || c == '"' || c == '\'' || c == '\\' {
+			return true
+		}
+	}
+
+	return false
+}
+
+const hexDigits = "0123456789abcdef"
+
+// quoteCmdArg quotes and escapes arg the way redis-cli's inline parser expects,
+// including \xHH escapes for control bytes so binary-safe payloads (RESTORE)
+// survive. It iterates over bytes so non UTF-8 values are preserved.
+func quoteCmdArg(arg string) string {
+	buf := strings.Builder{}
+	buf.WriteByte('"')
+	for i := 0; i < len(arg); i++ {
+		switch c := arg[i]; c {
+		case '\\', '"':
+			buf.WriteByte('\\')
+			buf.WriteByte(c)
+		case '\n':
+			buf.WriteString(`\n`)
+		case '\r':
+			buf.WriteString(`\r`)
+		case '\t':
+			buf.WriteString(`\t`)
+		default:
+			if c < 0x20 || c == 0x7f {
+				buf.WriteString(`\x`)
+				buf.WriteByte(hexDigits[c>>4])
+				buf.WriteByte(hexDigits[c&0x0f])
+			} else {
+				buf.WriteByte(c)
+			}
+		}
+	}
+	buf.WriteByte('"')
+
+	return buf.String()
+}
 
 // RedisCmdSerializer will serialize cmd to a string with redis commands
 func RedisCmdSerializer(cmd []string) string {
@@ -125,12 +207,13 @@ func RedisCmdSerializer(cmd []string) string {
 	}
 
 	buf := strings.Builder{}
-	buf.WriteString(fmt.Sprintf("%s", cmd[0]))
+	buf.WriteString(cmd[0])
 	for i := 1; i < len(cmd); i++ {
-		if strings.Contains(cmd[i], " ") || len(cmd[i]) == 0 {
-			buf.WriteString(fmt.Sprintf(" \"%s\"", cmd[i]))
+		buf.WriteString(" ")
+		if cmdArgNeedsQuoting(cmd[i]) {
+			buf.WriteString(quoteCmdArg(cmd[i]))
 		} else {
-			buf.WriteString(fmt.Sprintf(" %s", cmd[i]))
+			buf.WriteString(cmd[i])
 		}
 	}
 
@@ -151,9 +234,9 @@ type radixCmder func(rcv interface{}, cmd string, args ...string) radix.CmdActio
 
 func dumpKeys(client radix.Client, cmd radixCmder, keys []string, withTTL bool, batchSize int, logger *log.Logger, serializer Serializer) error {
 	var err error
-	var redisCmds [][]string
 
 	for _, key := range keys {
+		var redisCmds [][]string
 		keyType := ""
 
 		err = client.Do(cmd(&keyType, "TYPE", key))
@@ -196,10 +279,24 @@ func dumpKeys(client radix.Client, cmd radixCmder, keys []string, withTTL bool, 
 			}
 			redisCmds = zsetToRedisCmds(key, val, batchSize)
 
+		case "stream":
+			var val []streamEntry
+			if err = client.Do(cmd(&val, "XRANGE", key, "-", "+")); err != nil {
+				return err
+			}
+			redisCmds = streamToRedisCmds(key, val)
+
 		case "none":
 
 		default:
-			return fmt.Errorf("Key %s is of unreconized type %s", key, keyType)
+			// Types that cannot be rebuilt from regular commands (vectorsets,
+			// arrays, module types such as RedisJSON, TimeSeries or RedisBloom)
+			// are dumped verbatim and restored with RESTORE.
+			var val string
+			if err = client.Do(cmd(&val, "DUMP", key)); err != nil {
+				return err
+			}
+			redisCmds = dumpToRedisCmds(key, val)
 		}
 
 		for _, redisCmd := range redisCmds {
@@ -360,7 +457,9 @@ func dumpDB(client radix.Client, db *uint8, filter string, nWorkers int, withTTL
 
 	errors := make(chan error)
 	nErrors := 0
+	errorsDone := make(chan struct{})
 	go func() {
+		defer close(errorsDone)
 		for err := range errors {
 			fmt.Fprintln(os.Stderr, "Error: "+err.Error())
 			nErrors++
@@ -373,11 +472,20 @@ func dumpDB(client radix.Client, db *uint8, filter string, nWorkers int, withTTL
 		go dumpKeysWorker(client, keyBatches, withTTL, batchSize, logger, serializer, errors, done)
 	}
 
-	keyGenerator(client, radix.Cmd, *db, 100, filter, keyBatches, progress)
+	scanErr := keyGenerator(client, radix.Cmd, *db, 100, filter, keyBatches, progress)
 	close(keyBatches)
 
 	for i := 0; i < nWorkers; i++ {
 		<-done
+	}
+	close(errors)
+	<-errorsDone
+
+	if scanErr != nil {
+		return scanErr
+	}
+	if nErrors > 0 {
+		return fmt.Errorf("failed to dump %d key batch(es) of database %d", nErrors, *db)
 	}
 
 	return nil
@@ -391,10 +499,55 @@ type Host struct {
 	TlsHandler *TlsHandler
 }
 
+// intersectDBs returns the databases of requested that are also in existing,
+// preserving the order of requested, along with the ones that were dropped.
+func intersectDBs(requested, existing []uint8) (dbs []uint8, skipped []uint8) {
+	hasKeys := make(map[uint8]bool, len(existing))
+	for _, db := range existing {
+		hasKeys[db] = true
+	}
+
+	for _, db := range requested {
+		if hasKeys[db] {
+			dbs = append(dbs, db)
+		} else {
+			skipped = append(skipped, db)
+		}
+	}
+
+	return dbs, skipped
+}
+
+// formatDBs renders a list of database indexes as "1,2,5".
+func formatDBs(dbs []uint8) string {
+	parts := make([]string, len(dbs))
+	for i, db := range dbs {
+		parts[i] = strconv.Itoa(int(db))
+	}
+
+	return strings.Join(parts, ",")
+}
+
+// warnSkippedDBs reports the requested databases that contain no keys.
+func warnSkippedDBs(skipped []uint8, silent bool) {
+	if silent || len(skipped) == 0 {
+		return
+	}
+
+	label, verb := "database", "has"
+	if len(skipped) > 1 {
+		label, verb = "databases", "have"
+	}
+
+	fmt.Fprintf(os.Stderr, "Warning: %s %s %s no keys, skipped\n", label, formatDBs(skipped), verb)
+}
+
 // DumpServer dumps all Keys from the redis server given by redisURL,
-// to the Logger logger. Progress notification informations
-// are regularly sent to the channel progressNotifications
-func DumpServer(s Host, db *uint8, filter string, nWorkers int, withTTL bool, batchSize int, noscan bool, logger *log.Logger, serializer func([]string) string, progress chan<- ProgressNotification) error {
+// to the Logger logger. Only databases that actually contain keys are
+// dumped: if dbs is empty every such database is dumped, otherwise only the
+// ones listed in dbs. Progress notification informations are regularly sent
+// to the channel progressNotifications
+func DumpServer(s Host, dbs []uint8, filter string, nWorkers int, withTTL bool, batchSize int, noscan bool, silent bool, logger *log.Logger, serializer func([]string) string, progress chan<- ProgressNotification) error {
 	redisURL := RedisURL(s.Host, fmt.Sprint(s.Port))
 	getConnFunc := func(db *uint8) func(network, addr string) (radix.Conn, error) {
 		return func(network, addr string) (radix.Conn, error) {
@@ -407,22 +560,25 @@ func DumpServer(s Host, db *uint8, filter string, nWorkers int, withTTL bool, ba
 		}
 	}
 
-	dbs := []uint8{}
-	if db != AllDBs {
-		dbs = []uint8{*db}
-	} else {
-		client, err := radix.NewPool("tcp", redisURL, nWorkers, radix.PoolConnFunc(getConnFunc(nil)))
-		if err != nil {
-			return err
-		}
-
-		dbs, err = getDBIndexes(client)
-		if err != nil {
-			return err
-		}
-		client.Close()
+	client, err := radix.NewPool("tcp", redisURL, nWorkers, radix.PoolConnFunc(getConnFunc(nil)))
+	if err != nil {
+		return err
+	}
+	existingDBs, err := getDBIndexes(client)
+	client.Close()
+	if err != nil {
+		return err
 	}
 
+	if len(dbs) == 0 {
+		dbs = existingDBs
+	} else {
+		var skipped []uint8
+		dbs, skipped = intersectDBs(dbs, existingDBs)
+		warnSkippedDBs(skipped, silent)
+	}
+
+	var dumpErr error
 	for _, db := range dbs {
 		client, err := radix.NewPool("tcp", redisURL, nWorkers, radix.PoolConnFunc(getConnFunc(&db)))
 		if err != nil {
@@ -430,10 +586,12 @@ func DumpServer(s Host, db *uint8, filter string, nWorkers int, withTTL bool, ba
 		}
 		defer client.Close()
 
-		if err = dumpDB(client, &db, filter, nWorkers, withTTL, batchSize, noscan, logger, serializer, progress); err != nil {
-			return err
+		// Keep dumping the remaining databases even if one of them failed,
+		// so that a single bad key does not prevent a partial recovery.
+		if err = dumpDB(client, &db, filter, nWorkers, withTTL, batchSize, noscan, logger, serializer, progress); err != nil && dumpErr == nil {
+			dumpErr = err
 		}
 	}
 
-	return nil
+	return dumpErr
 }

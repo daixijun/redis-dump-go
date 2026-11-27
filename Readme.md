@@ -13,10 +13,36 @@ Warning: like similar tools, Redis-dump-go does NOT provide Point-in-Time backup
 
 ## Features
 
-* Dumps all databases present on the Redis server
+* Dumps all databases present on the Redis server, or a single DB, a list or a range of them
 * Keys TTL are preserved by default
+* Supports all Redis types: strings, lists, sets, sorted sets, hashes, streams, vector sets, arrays and module types (JSON, TimeSeries, Bloom, ...)
+* Can write the dump to a file (`-out`) or to stdout
 * Configurable Output (Redis commands, RESP)
 * Redis password-authentication
+
+## Supported data types
+
+Every key type can be dumped, from Redis 4.x up to the latest version. Core types are replayed with
+regular commands, so they can be imported into older servers as well. Everything else is dumped
+byte-for-byte with `DUMP` and restored with `RESTORE`.
+
+| `TYPE` output | Dumped with |
+|---|---|
+| `string` (including bitmaps, bitfields and HyperLogLog) | `SET` |
+| `list` | `RPUSH` |
+| `set` | `SADD` |
+| `zset` (including geospatial indexes) | `ZADD` |
+| `hash` | `HSET` |
+| `stream` | `XADD` with the original entry IDs |
+| `vectorset` (Redis 8.0+) | `DUMP`/`RESTORE` |
+| `array` (Redis 8.8+) | `DUMP`/`RESTORE` |
+| module types (`ReJSON-RL`, `TSDB-TYPE`, `MBbloom--`, `MBbloomCF`, `CMSk-TYPE`, `TopK-TYPE`, `TDIS-TYPE`, ...) | `DUMP`/`RESTORE` |
+| any other or future type | `DUMP`/`RESTORE` |
+
+`DUMP` payloads carry an RDB format version: they can only be restored into a server whose version is
+the same or newer than the one they were produced on, and module types require the same module to be
+installed on the target. Data that lives outside the keyspace (RediSearch index definitions, stream
+consumer groups, Lua scripts / functions, ACLs, configuration) is not part of a dump.
 
 ## Installation
 
@@ -39,8 +65,8 @@ $ ./bin/redis-dump-go -h
 Usage of ./bin/redis-dump-go:
   -batchSize int
         HSET/RPUSH/SADD/ZADD only add 'batchSize' items at a time (default 1000)
-  -db uint
-        only dump this database (default: all databases)
+  -db string
+        Databases to dump - a single DB (2), a list (1,2,5) or a range (1-5). Only databases containing keys are dumped. Default: all databases
   -filter string
         Key filter to use (default "*")
   -host string
@@ -49,6 +75,8 @@ Usage of ./bin/redis-dump-go:
         Parallel workers (default 10)
   -noscan
         Use KEYS * instead of SCAN - for Redis <=2.8
+  -out string
+        Output file to write the dump to (default: stdout)
   -output string
         Output type - can be resp or commands (default "resp")
   -port int
@@ -60,6 +88,17 @@ Usage of ./bin/redis-dump-go:
 $ ./bin/redis-dump-go > dump.resp
 Database 0: 9 element dumped
 Database 1: 1 element dumped
+
+# Or write directly to a file (existing files are overwritten)
+$ ./bin/redis-dump-go -out dump.resp
+Database 0: 9 element dumped
+Database 1: 1 element dumped
+
+# Only dump some databases: a single one, a list or a range.
+# Databases without keys are skipped, with a warning on stderr (hidden by -s).
+$ ./bin/redis-dump-go -db 2
+$ ./bin/redis-dump-go -db 1,2,5
+$ ./bin/redis-dump-go -db 1-5 -out dump.resp
 ```
 
 For password-protected Redis servers, set the shell variable REDISDUMPGO\_AUTH:
@@ -82,10 +121,26 @@ $ go install
 
 ## Importing the data
 
+The default `resp` output **must** be imported with `redis-cli --pipe`. Without `--pipe`, redis-cli reads the file
+line by line and sends the RESP protocol text as inline commands, which fails with errors such as
+`ERR unknown command '$6'` or `ERR wrong number of arguments for 'hset' command`:
+
 ```
-redis-cli --pipe < redis-backup.txt
+$ redis-cli --pipe < redis-backup.txt
+All data transferred. Waiting for the last reply...
+Last reply received from server.
+errors: 0, replies: 9
+```
+
+The `commands` output (one Redis command per line) can be imported without `--pipe`:
+
+```
+$ redis-dump-go -output commands -out dump.cmd
+$ redis-cli < dump.cmd
 ```
 
 ## Release Notes & Gotchas
 
- * By default, no cleanup is performed before inserting data. When importing the resulting file, hashes, sets and queues will be merged with data already present in the Redis.
+ * By default, no cleanup is performed before inserting data. When importing the resulting file, hashes, sets and queues will be merged with data already present in the Redis. Keys restored with `DUMP`/`RESTORE` are overwritten (`RESTORE ... REPLACE`).
+ * Streams are restored with `XADD` commands that preserve the original entry IDs. Consumer groups, consumers and pending messages are **not** dumped, the last generated ID is not preserved, and streams with no entries left are not recreated.
+ * Hash field TTLs (Redis 7.4+) are not preserved.

@@ -185,6 +185,58 @@ func TestZsetToRedisCmds(t *testing.T) {
 	}
 }
 
+func TestStreamToRedisCmds(t *testing.T) {
+	type testCase struct {
+		key      string
+		entries  []streamEntry
+		expected [][]string
+	}
+
+	testCases := []testCase{
+		{
+			key:      "mystream",
+			entries:  []streamEntry{},
+			expected: [][]string{},
+		},
+		{
+			key: "mystream",
+			entries: []streamEntry{
+				{ID: "1-1", Fields: []string{"field1", "value1"}},
+				{ID: "2-2", Fields: []string{"field2", "value2", "field3", "value3"}},
+			},
+			expected: [][]string{
+				{"XADD", "mystream", "1-1", "field1", "value1"},
+				{"XADD", "mystream", "2-2", "field2", "value2", "field3", "value3"},
+			},
+		},
+	}
+
+	for _, testCase := range testCases {
+		res := streamToRedisCmds(testCase.key, testCase.entries)
+		if len(res) != len(testCase.expected) {
+			t.Errorf("Failed generating redis command from stream for %s: got %s", testCase.key, res)
+			continue
+		}
+		for i := range testCase.expected {
+			if !testEqString(res[i], testCase.expected[i]) {
+				t.Errorf("Failed generating redis command from stream for %s: got %s", testCase.key, res)
+			}
+		}
+	}
+}
+
+func TestDumpToRedisCmds(t *testing.T) {
+	if res := dumpToRedisCmds("key", ""); res != nil {
+		t.Errorf("expected no command for an empty payload, got %v", res)
+	}
+
+	res := dumpToRedisCmds("key", "payload")
+	expected := [][]string{{"RESTORE", "key", "0", "payload", "REPLACE"}}
+	if len(res) != 1 || !testEqString(res[0], expected[0]) {
+		t.Errorf("expected %v, got %v", expected, res)
+	}
+}
+
 func TestRESPSerializer(t *testing.T) {
 	type testCase struct {
 		command  []string
@@ -216,6 +268,13 @@ func TestRedisCmdSerializer(t *testing.T) {
 		{command: []string{"SET", "key name 1", "key value 1"}, expected: "SET \"key name 1\" \"key value 1\""},
 		{command: []string{"SET", "key", ""}, expected: "SET key \"\""},
 		{command: []string{"HSET", "key1", "key value 1"}, expected: "HSET key1 \"key value 1\""},
+		{command: []string{"SET", "json", `{"a":"b c","d":"e"}`}, expected: `SET json "{\"a\":\"b c\",\"d\":\"e\"}"`},
+		{command: []string{"SET", "key", "line1\nline2"}, expected: `SET key "line1\nline2"`},
+		{command: []string{"SET", "key", `back\slash`}, expected: `SET key "back\\slash"`},
+		{command: []string{"SET", "key", "tab\there"}, expected: `SET key "tab\there"`},
+		{command: []string{"SET", "key", "sur😈prise"}, expected: "SET key sur😈prise"},
+		{command: []string{"SET", "key", "bin \xff value"}, expected: "SET key \"bin \xff value\""},
+		{command: []string{"RESTORE", "key", "0", "\x00\x1f\x7f\xff", "REPLACE"}, expected: "RESTORE key 0 \"\\x00\\x1f\\x7f\xff\" REPLACE"},
 	}
 
 	for _, test := range testCases {
@@ -328,6 +387,12 @@ func (m *mockRadixAction) Run(conn radix.Conn) error {
 				*v = "zset"
 			}
 		}
+		if strings.Contains(key, "stream") {
+			switch v := m.rcv.(type) {
+			case *string:
+				*v = "stream"
+			}
+		}
 
 		return nil
 	}
@@ -367,6 +432,31 @@ func (m *mockRadixAction) Run(conn radix.Conn) error {
 		case *[]string:
 			a := []string{"listkey1", "listval1", "listkey2", "listval2"}
 			*v = a
+
+		default:
+			fmt.Printf("ERROR")
+		}
+		return nil
+	}
+
+	if m.cmd == "DUMP" {
+		switch v := m.rcv.(type) {
+		case *string:
+			*v = "\x00dump\x01payload\x00"
+
+		default:
+			fmt.Printf("ERROR")
+		}
+		return nil
+	}
+
+	if m.cmd == "XRANGE" {
+		switch v := m.rcv.(type) {
+		case *[]streamEntry:
+			*v = []streamEntry{
+				{ID: "1-1", Fields: []string{"field1", "value1", "field2", "value2"}},
+				{ID: "2-2", Fields: []string{"field3", "value3"}},
+			}
 
 		default:
 			fmt.Printf("ERROR")
@@ -431,6 +521,16 @@ func TestDumpKeys(t *testing.T) {
 			false,
 			"^ZADD somezset 1 listkey1 2 listkey2\n$",
 		},
+		{
+			[]string{"somestream"},
+			false,
+			"^XADD somestream 1-1 field1 value1 field2 value2\nXADD somestream 2-2 field3 value3\n$",
+		},
+		{
+			[]string{"somejson"},
+			false,
+			"^RESTORE somejson 0 \"\\\\x00dump\\\\x01payload\\\\x00\" REPLACE\n$",
+		},
 	} {
 		var m mockRadixClient
 		var b bytes.Buffer
@@ -442,6 +542,46 @@ func TestDumpKeys(t *testing.T) {
 		match, _ := regexp.MatchString(testCase.expectMatch, b.String())
 		if !match {
 			t.Errorf("test %d: expected to match %s, got %s", i, testCase.expectMatch, b.String())
+		}
+	}
+}
+
+func TestIntersectDBs(t *testing.T) {
+	for i, testCase := range []struct {
+		requested []uint8
+		existing  []uint8
+		expected  []uint8
+		skipped   []uint8
+	}{
+		{[]uint8{1, 2, 3}, []uint8{0, 2, 3}, []uint8{2, 3}, []uint8{1}},
+		{[]uint8{1, 2, 5}, []uint8{5, 1, 2}, []uint8{1, 2, 5}, nil},
+		{[]uint8{4}, []uint8{0, 1, 2}, nil, []uint8{4}},
+		{[]uint8{3, 5}, []uint8{3}, []uint8{3}, []uint8{5}},
+		{nil, []uint8{0, 1}, nil, nil},
+		{[]uint8{0}, nil, nil, []uint8{0}},
+	} {
+		dbs, skipped := intersectDBs(testCase.requested, testCase.existing)
+		if !testEqUint8(dbs, testCase.expected) {
+			t.Errorf("test %d: intersectDBs(%v, %v): expected %v, got %v", i, testCase.requested, testCase.existing, testCase.expected, dbs)
+		}
+		if !testEqUint8(skipped, testCase.skipped) {
+			t.Errorf("test %d: intersectDBs(%v, %v): expected skipped %v, got %v", i, testCase.requested, testCase.existing, testCase.skipped, skipped)
+		}
+	}
+}
+
+func TestFormatDBs(t *testing.T) {
+	for _, testCase := range []struct {
+		dbs      []uint8
+		expected string
+	}{
+		{[]uint8{3}, "3"},
+		{[]uint8{3, 5}, "3,5"},
+		{[]uint8{0, 1, 2, 15}, "0,1,2,15"},
+		{nil, ""},
+	} {
+		if res := formatDBs(testCase.dbs); res != testCase.expected {
+			t.Errorf("formatDBs(%v): expected %q, got %q", testCase.dbs, testCase.expected, res)
 		}
 	}
 }
