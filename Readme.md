@@ -110,13 +110,19 @@ $ redis-dump-go
 
 ## Build
 
-Given a correctly configured Go environment:
+Go 1.27 or later is required.
 
 ```
-$ go get github.com/yannh/redis-dump-go
-$ cd ${GOPATH}/src/github.com/yannh/redis-dump-go
+$ git clone https://github.com/yannh/redis-dump-go
+$ cd redis-dump-go
 $ go test ./...
-$ go install
+$ go build
+```
+
+Or install the latest release directly:
+
+```
+$ go install github.com/yannh/redis-dump-go@latest
 ```
 
 ## Importing the data

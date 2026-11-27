@@ -4,7 +4,12 @@
 
 RELEASE_VERSION ?= latest
 
-export GOFLAGS=-mod=vendor
+# Modules are no longer vendored, so every container build would otherwise
+# re-download them. Persisting the caches keeps builds fast and resilient to
+# transient module-proxy failures.
+GO_MOD_CACHE ?= redis-dump-go-gomodcache
+GO_BUILD_CACHE ?= redis-dump-go-gocache
+DOCKER_CACHES = -v $(GO_MOD_CACHE):/go/pkg/mod -v $(GO_BUILD_CACHE):/root/.cache/go-build
 
 all: test build
 
@@ -34,20 +39,20 @@ push-image:
 	docker push ghcr.io/yannh/redis-dump-go:${RELEASE_VERSION}
 
 docker-test:
-	docker run -t -v $$PWD:/go/src/github.com/yannh/redis-dump-go -w /go/src/github.com/yannh/redis-dump-go golang:1.22.5 make test
+	docker run -t $(DOCKER_CACHES) -v $$PWD:/go/src/github.com/yannh/redis-dump-go -w /go/src/github.com/yannh/redis-dump-go golang:1.27.4 make test
 
 docker-build-static:
-	docker run -t -v $$PWD:/go/src/github.com/yannh/redis-dump-go -w /go/src/github.com/yannh/redis-dump-go golang:1.22.5 make build-static
+	docker run -t $(DOCKER_CACHES) -v $$PWD:/go/src/github.com/yannh/redis-dump-go -w /go/src/github.com/yannh/redis-dump-go golang:1.27.4 make build-static
 
 docker-build-generator-static:
-	docker run -t -v $$PWD:/go/src/github.com/yannh/redis-dump-go -w /go/src/github.com/yannh/redis-dump-go golang:1.22.5 make build-generator-static
+	docker run -t $(DOCKER_CACHES) -v $$PWD:/go/src/github.com/yannh/redis-dump-go -w /go/src/github.com/yannh/redis-dump-go golang:1.27.4 make build-generator-static
 
 goreleaser-build-static:
-	docker run -t -e GOOS=linux -e GOARCH=amd64 -v $$PWD:/go/src/github.com/yannh/redis-dump-go -w /go/src/github.com/yannh/redis-dump-go goreleaser/goreleaser:v2.1.0 build --single-target --clean --snapshot
+	docker run -t -e GOOS=linux -e GOARCH=amd64 $(DOCKER_CACHES) -v $$PWD:/go/src/github.com/yannh/redis-dump-go -w /go/src/github.com/yannh/redis-dump-go goreleaser/goreleaser:v2.20.3 build --single-target --clean --snapshot
 	cp dist/redis-dump-go_linux_amd64_v1/redis-dump-go bin/
 
 release:
-	docker run -e GITHUB_TOKEN -e GIT_OWNER -t -v /var/run/docker.sock:/var/run/docker.sock -v $$PWD:/go/src/github.com/yannh/redis-dump-go -w /go/src/github.com/yannh/redis-dump-go goreleaser/goreleaser:v1.22.1 release --clean
+	docker run -e GITHUB_TOKEN -e GIT_OWNER -t $(DOCKER_CACHES) -v /var/run/docker.sock:/var/run/docker.sock -v $$PWD:/go/src/github.com/yannh/redis-dump-go -w /go/src/github.com/yannh/redis-dump-go goreleaser/goreleaser:v2.20.3 release --clean
 
 acceptance-tests: docker-build-static docker-build-generator-static
 	docker-compose run tests

@@ -292,7 +292,7 @@ func TestParseKeyspaceInfo(t *testing.T) {
 
 	dbIds, err := parseKeyspaceInfo(keyspaceInfo)
 	if err != nil {
-		t.Errorf("Failed parsing keyspaceInfo" + err.Error())
+		t.Errorf("Failed parsing keyspaceInfo %s", err.Error())
 	}
 	if !testEqUint8(dbIds, []uint8{0, 2}) {
 		t.Errorf("Failed parsing keyspaceInfo: got %v", dbIds)
