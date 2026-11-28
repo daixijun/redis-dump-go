@@ -11,6 +11,12 @@
   [ "$status" -eq 1 ]
 }
 
+@test "Prints the version on -version" {
+  run /redis-dump-go -version
+  [ "$status" -eq 0 ]
+  [ -n "${lines[0]}" ]
+}
+
 @test "Pass when using a non-default db" {
   run tests/select-db.sh
   [ "$status" -eq 0 ]

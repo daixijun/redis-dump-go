@@ -27,6 +27,7 @@ type Config struct {
 	Cert      string
 	Key       string
 	Help      bool
+	Version   bool
 }
 
 func isFlagPassed(flags *flag.FlagSet, name string) bool {
@@ -65,6 +66,7 @@ func FromFlags(progName string, args []string) (Config, string, error) {
 	flags.StringVar(&c.Cert, "cert", "", "Private key file to authenticate with")
 	flags.StringVar(&c.Key, "key", "", "SSL private key file path")
 	flags.BoolVar(&c.Help, "h", false, "show help information")
+	flags.BoolVar(&c.Version, "version", false, "print version and exit")
 	flags.Usage = func() {
 		fmt.Fprintf(&outBuf, "Usage: %s [OPTION]...\n", progName)
 		flags.PrintDefaults()

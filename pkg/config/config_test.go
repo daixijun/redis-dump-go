@@ -174,6 +174,20 @@ func TestFromFlags(t *testing.T) {
 				Insecure:  false,
 			},
 		},
+		{
+			[]string{"-version"},
+			Config{
+				Host:      "127.0.0.1",
+				Port:      6379,
+				Filter:    "*",
+				BatchSize: 1000,
+				NWorkers:  10,
+				WithTTL:   true,
+				Output:    "resp",
+				Insecure:  false,
+				Version:   true,
+			},
+		},
 	}
 
 	for i, testCase := range testCases {

@@ -13,6 +13,10 @@ import (
 	"github.com/daixijun/redis-dump-go/pkg/redisdump"
 )
 
+// version is injected at build time with -ldflags "-X main.version=...".
+// It stays "dev" for local builds.
+var version = "dev"
+
 type progressLogger struct {
 	stats map[uint8]int
 }
@@ -54,6 +58,10 @@ func realMain() int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed parsing command line: %s\n", err.Error())
 		return 1
+	}
+	if c.Version {
+		fmt.Fprintln(os.Stdout, version)
+		return 0
 	}
 
 	var tlshandler *redisdump.TlsHandler = nil
