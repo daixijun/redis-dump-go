@@ -4,3 +4,4 @@ acceptance-tests/tests/tls
 .idea
 vendor
 acceptance-tests/backup
+.docker-context

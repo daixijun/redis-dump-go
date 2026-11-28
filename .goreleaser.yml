@@ -5,7 +5,6 @@ builds:
   - main: ./
     env:
       - CGO_ENABLED=0
-      - GO111MODULE=on
     goos:
       - windows
       - linux
@@ -18,7 +17,6 @@ builds:
     flags:
       - -trimpath
       - -tags=netgo
-      - -a
     ldflags:
       - -extldflags "-static"
       - -X main.version={{.Tag}}
@@ -32,25 +30,32 @@ archives:
           - zip
     name_template: "{{ .ProjectName  }}-{{ .Os  }}-{{ .Arch  }}{{ if .Arm }}v{{ .Arm }}{{ end }}"
 
-dockers:
-  - image_templates:
-      - 'ghcr.io/daixijun/redis-dump-go:latest'
-      - 'ghcr.io/daixijun/redis-dump-go:{{ .Tag }}'
-      - 'ghcr.io/daixijun/redis-dump-go:{{ .Tag }}-amd64'
+# dockers_v2 builds the images with buildx. Binaries are staged in the build
+# context as <os>/<arch>/<binary>, so the Dockerfiles COPY from
+# $TARGETPLATFORM instead of the context root.
+dockers_v2:
+  - id: redis-dump-go
+    images:
+      - ghcr.io/daixijun/redis-dump-go
+    tags:
+      - latest
+      - "{{ .Tag }}"
+      - "{{ .Tag }}-amd64"
     dockerfile: Dockerfile
-    build_flag_templates:
-      - "--platform=linux/amd64"
-    goos: linux
-    goarch: amd64
-  - image_templates:
-      - 'ghcr.io/daixijun/redis-dump-go:latest-alpine'
-      - 'ghcr.io/daixijun/redis-dump-go:{{ .Tag }}-alpine'
-      - 'ghcr.io/daixijun/redis-dump-go:{{ .Tag }}-amd64-alpine'
+    platforms:
+      - linux/amd64
+    sbom: false
+  - id: redis-dump-go-alpine
+    images:
+      - ghcr.io/daixijun/redis-dump-go
+    tags:
+      - latest-alpine
+      - "{{ .Tag }}-alpine"
+      - "{{ .Tag }}-amd64-alpine"
     dockerfile: Dockerfile-alpine
-    build_flag_templates:
-      - "--platform=linux/amd64"
-    goos: linux
-    goarch: amd64
+    platforms:
+      - linux/amd64
+    sbom: false
 
 checksum:
   name_template: 'CHECKSUMS'

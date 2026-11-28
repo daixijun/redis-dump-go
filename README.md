@@ -1,4 +1,4 @@
-[![CI](https://github.com/daixijun/redis-dump-go/actions/workflows/main.yml/badge.svg?branch=master)](https://github.com/daixijun/redis-dump-go/actions/workflows/main.yml)  [![Build status (upstream)](https://github.com/yannh/redis-dump-go/workflows/build/badge.svg?branch=master)](https://github.com/yannh/redis-dump-go/actions?query=branch%3Amaster)  [![go report card](https://goreportcard.com/badge/github.com/yannh/redis-dump-go)](https://goreportcard.com/report/github.com/yannh/redis-dump-go)
+[![CI](https://github.com/daixijun/redis-dump-go/actions/workflows/main.yml/badge.svg?branch=master)](https://github.com/daixijun/redis-dump-go/actions/workflows/main.yml)  [![Build status (upstream)](https://github.com/yannh/redis-dump-go/actions/workflows/main.yml/badge.svg?branch=master)](https://github.com/yannh/redis-dump-go/actions/workflows/main.yml)  [![go report card](https://goreportcard.com/badge/github.com/yannh/redis-dump-go)](https://goreportcard.com/report/github.com/yannh/redis-dump-go)
 
 # Redis-dump-go
 
@@ -74,9 +74,9 @@ The upstream project publishes the same images under its own namespace:
 $ docker run ghcr.io/yannh/redis-dump-go:latest -h
 ```
 
-_Bandwidth costs_: Redis-dump-go is hosted on Github Container Registry which is currently in Beta. During that period,
-[bandwidth is free](https://docs.github.com/en/packages/guides/about-github-container-registry). After that period,
-a Github Account might be required / bandwidth costs might be applicable.
+_Registry_: images are published to GitHub Container Registry. Pulling them
+requires no authentication and is
+[free for public packages](https://docs.github.com/en/packages/learn-github-packages/about-github-packages#about-billing-for-github-packages).
 
 ## Run
 
@@ -117,6 +117,8 @@ Usage: redis-dump-go [OPTION]...
     	Preserve Keys TTL (default true)
   -user string
     	Username
+  -version
+    	print version and exit
 
 $ redis-dump-go > dump.resp
 Database 0: 9 element dumped

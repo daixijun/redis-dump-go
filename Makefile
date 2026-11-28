@@ -1,6 +1,6 @@
 #!/usr/bin/make
 
-.PHONY: test build build-static build-generator-static docker-image save-image push-image docker-test docker-build-static docker-build-generator-static release acceptance-tests
+.PHONY: all test build build-static build-generator-static docker-image save-image push-image docker-test docker-build-static docker-build-generator-static goreleaser-build-static release acceptance-tests
 
 RELEASE_VERSION ?= latest
 
@@ -26,14 +26,18 @@ build:
 
 build-static:
 	git config --global --add safe.directory $$PWD
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GO111MODULE=on go build -a -o bin/redis-dump-go
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/redis-dump-go
 
 build-generator-static:
 	git config --global --add safe.directory $$PWD
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GO111MODULE=on go build -a -o bin/generator ./utils/generator/main.go
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/generator ./utils/generator/main.go
 
-docker-image:
-	docker build -t redis-dump-go:${RELEASE_VERSION} .
+docker-image: build-static
+	mkdir -p .docker-context/linux/amd64
+	cp bin/redis-dump-go .docker-context/linux/amd64/
+	docker build --platform linux/amd64 --build-arg TARGETPLATFORM=linux/amd64 \
+		-f Dockerfile -t redis-dump-go:${RELEASE_VERSION} .docker-context
+	rm -rf .docker-context
 
 save-image:
 	docker save --output redis-dump-go-image.tar redis-dump-go:${RELEASE_VERSION}
@@ -56,7 +60,7 @@ goreleaser-build-static:
 	cp dist/redis-dump-go_linux_amd64_v1/redis-dump-go bin/
 
 release:
-	docker run -e GITHUB_TOKEN -e GIT_OWNER -t $(DOCKER_CACHES) -v /var/run/docker.sock:/var/run/docker.sock -v $$PWD:/go/src/github.com/daixijun/redis-dump-go -w /go/src/github.com/daixijun/redis-dump-go goreleaser/goreleaser:v2.20.3 release --clean
+	docker run -e GITHUB_TOKEN -t $(DOCKER_CACHES) -v /var/run/docker.sock:/var/run/docker.sock -v $$PWD:/go/src/github.com/daixijun/redis-dump-go -w /go/src/github.com/daixijun/redis-dump-go goreleaser/goreleaser:v2.20.3 release --clean
 
 acceptance-tests: docker-build-static docker-build-generator-static
 	$(DOCKER_COMPOSE) run tests

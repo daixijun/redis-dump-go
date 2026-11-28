@@ -1,4 +1,4 @@
-[![CI](https://github.com/daixijun/redis-dump-go/actions/workflows/main.yml/badge.svg?branch=master)](https://github.com/daixijun/redis-dump-go/actions/workflows/main.yml)  [![Build status (upstream)](https://github.com/yannh/redis-dump-go/workflows/build/badge.svg?branch=master)](https://github.com/yannh/redis-dump-go/actions?query=branch%3Amaster)  [![go report card](https://goreportcard.com/badge/github.com/yannh/redis-dump-go)](https://goreportcard.com/report/github.com/yannh/redis-dump-go)
+[![CI](https://github.com/daixijun/redis-dump-go/actions/workflows/main.yml/badge.svg?branch=master)](https://github.com/daixijun/redis-dump-go/actions/workflows/main.yml)  [![Build status (upstream)](https://github.com/yannh/redis-dump-go/actions/workflows/main.yml/badge.svg?branch=master)](https://github.com/yannh/redis-dump-go/actions/workflows/main.yml)  [![go report card](https://goreportcard.com/badge/github.com/yannh/redis-dump-go)](https://goreportcard.com/report/github.com/yannh/redis-dump-go)
 
 # Redis-dump-go
 
@@ -69,9 +69,8 @@ Usage of /redis-dump-go:
 $ docker run ghcr.io/yannh/redis-dump-go:latest -h
 ```
 
-_带宽成本_：Redis-dump-go 托管在 GitHub Container Registry（当时处于 Beta 阶段），
-在此期间[带宽免费](https://docs.github.com/en/packages/guides/about-github-container-registry)。
-Beta 结束后可能需要 GitHub 账号或产生带宽费用。
+_镜像仓库_：镜像发布在 GitHub Container Registry。拉取无需认证，公共包
+[不产生费用](https://docs.github.com/en/packages/learn-github-packages/about-github-packages#about-billing-for-github-packages)。
 
 ## 运行
 
@@ -112,6 +111,8 @@ Usage: redis-dump-go [OPTION]...
     	Preserve Keys TTL (default true)
   -user string
     	Username
+  -version
+    	print version and exit
 
 $ redis-dump-go > dump.resp
 Database 0: 9 element dumped
